@@ -6,7 +6,8 @@ l<load>_s<seed>/prepared, and writes results.json and run.log to
 <root>/<dataset>/<model>/l<load>_s<seed>/<name>, the layout run_experiments.py
 report reads. A missing workload, or one with another prompt count than the
 preset, is prepared first (CPU only) under <root> from the --dataset preset:
-lmsys, wildchat, pg19, pg19_natural, or longbench_v2. Arguments after `--`
+lmsys, wildchat, pg19, pg19_natural, longbench_v2, or chutes (build its file
+first with `python -m sglang.srt.dynamic_sp.chutes_trace`). Arguments after `--`
 go to the runner unchanged. The GPUs are shared: it stops if another user's job
 holds a GPU.
 
@@ -109,6 +110,36 @@ PREPARE = {
         "--input-tokens",
         "32768",
     ],
+    "longbench_v2": [
+        "--dataset",
+        DATA / "datasets/longbench_v2.jsonl",
+        "--text-column",
+        "context",
+        "--split",
+        "train",
+        "--num-prompts",
+        "100",
+        "--input-tokens",
+        "32768",
+    ],
+    # Consecutive DeepSeek-R1 requests of the Chutes production trace, built by
+    # chutes_trace.py: recorded input lengths, recorded gaps scaled to the load.
+    "chutes": [
+        "--dataset",
+        DATA / "datasets/chutes_deepseek_r1.jsonl",
+        "--text-column",
+        "text",
+        "--length-column",
+        "input_tokens",
+        "--split",
+        "all",
+        "--num-prompts",
+        "1000",
+        "--arrival-pattern",
+        "trace",
+        "--timestamp-column",
+        "started_at",
+    ],
 }
 
 
@@ -186,6 +217,9 @@ def _workload_dir(args):
     if args.dry_run:
         print(f"[dry-run] prepare: {' '.join(prepare)}")
         return prepared
+    dataset = preset[preset.index("--dataset") + 1]
+    if not Path(dataset).exists():
+        sys.exit(f"[stop] {dataset} is missing")
     print(f"[prepare] {prepared}", flush=True)
     subprocess.run(prepare, check=True)
     return prepared

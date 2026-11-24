@@ -176,7 +176,9 @@ class DynamicBatchScheduler:
          and the earliest slot, now or later, where that many GPUs stay idle for
          its whole duration, the fewest GPUs on a tie. Earlier units are booked
          first, so a later unit only fills a bubble the earlier ones leave and
-         never delays them. Units booked to start now on idle GPUs launch.
+         never delays them. Units booked to start now on idle GPUs launch;
+         booking stops once no idle GPU can start a unit now, and the next call
+         books the rest again.
       4. Long prompts (_advance_long_prompts): a prompt taking more than
          long_steps chunks of step_tokens per GPU runs one chunk per operation.
          Between chunks it may pause and lend its GPUs (_lend_gpus) to waiting
@@ -344,7 +346,7 @@ class DynamicBatchScheduler:
 
         # 3. Dispatch.
         steps, admit, started = [], [], []
-        bookings = self._book(free_at, now)
+        bookings = self._book(free_at, free, now)
         for index, (unit, (start, finish, ranks)) in enumerate(
             zip(self.plan, bookings)
         ):
@@ -492,20 +494,35 @@ class DynamicBatchScheduler:
                 free_at[rank] = max(free_at[rank], finish)
         return free_at
 
-    def _book(self, free_at, now):
-        """Book the plan in order; return (start, finish, ranks) per unit.
+    def _book(self, free_at, free, now):
+        """Book the plan in order until no idle GPU can start a unit now; return
+        (start, finish, ranks) per booked unit, a prefix of the plan.
 
         A GPU's timeline starts at its predicted free time and holds the units
         booked before. Each unit tries every profiled degree it may take and
         keeps the earliest finish, the fewest GPUs on a tie.
         """
-        # Rank -> sorted (start, finish) of booked units.
+        # Rank -> sorted (start, finish) of booked units. A GPU not idle now
+        # stays taken past now even when its predicted free time has passed.
         timelines = {
-            rank: [(now, max(now, free_at[rank]))]
+            rank: [
+                (
+                    now,
+                    now
+                    if rank in free
+                    else max(free_at[rank], math.nextafter(now, math.inf)),
+                )
+            ]
             for rank in range(self.config.world_size)
         }
+        # No unit runs shorter than the smallest fixed operation cost.
+        shortest = min(model.a for model in self.models.values())
         bookings = []
         for unit in self.plan:
+            # Later units would start after now; booking them costs time on
+            # every call while the plan is long.
+            if all(self._idle_from(timelines[rank], now) < shortest for rank in free):
+                break
             # Packed groups of short prompts stay on one GPU.
             sizes = [1] if unit["tokens"] < self.step_tokens else list(self.models)
             best = None
@@ -519,6 +536,12 @@ class DynamicBatchScheduler:
                 bisect.insort(timelines[rank], (start, finish))
             bookings.append(best)
         return bookings
+
+    @staticmethod
+    def _idle_from(slots, now):
+        """Seconds a GPU stays idle from now on."""
+        upcoming = [begin for begin, finish in slots if finish > now]
+        return max(0.0, upcoming[0] - now) if upcoming else math.inf
 
     @staticmethod
     def _earliest_slot(timelines, size, seconds, now):

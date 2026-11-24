@@ -11,7 +11,7 @@
 set -euo pipefail
 cd ~/Prefill_SP_Opt && source .venv/bin/activate
 
-LOADS=${LOADS:-4096 8192 16384}
+LOADS=${LOADS:-8192 16384 32768}
 DATASET=${DATASET:-wildchat}
 MODEL=${MODEL:-qwen3_8b}
 BEFORE=${BEFORE:-HEAD}

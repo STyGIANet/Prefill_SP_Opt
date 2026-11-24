@@ -80,12 +80,13 @@ def encode_record(tokenizer, text, limit):
 
 # Tetris Implementation
 def local_rows(path, split):
-    """Rows of a local JSON-lines dataset; every tenth row is "test", the rest "train"."""
-    if split not in ("train", "test"):
-        raise ValueError("Local datasets have only the train and test partitions")
+    """Rows of a local JSON-lines dataset; every tenth row is "test", the rest
+    "train", and "all" keeps every row, e.g. a trace replayed without gaps."""
+    if split not in ("train", "test", "all"):
+        raise ValueError("Local datasets have only the train, test, and all partitions")
     with open(path) as stream:
         for index, line in enumerate(stream):
-            if (index % 10 == 0) == (split == "test"):
+            if split == "all" or (index % 10 == 0) == (split == "test"):
                 yield index, json.loads(line)
 
 
@@ -146,6 +147,11 @@ def main():
         "--timestamp-column",
         default="timestamp",
         help="ISO-8601 arrival time per record for --arrival-pattern trace",
+    )
+    parser.add_argument(
+        "--length-column",
+        help="Input tokens per record, BOS included; the text is cut to exactly "
+        "this length, and a record whose text is shorter is an error",
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
@@ -261,7 +267,14 @@ def main():
             raise TypeError("The dataset text column must contain strings")
         if not text.strip():
             continue
-        tokens = encode_record(tokenizer, text, needed)
+        limit = needed
+        if args.length_column is not None:
+            limit = int(row[args.length_column]) - len(bos)
+            if needed is not None:
+                limit = min(limit, needed)
+        tokens = encode_record(tokenizer, text, limit)
+        if args.length_column is not None and len(tokens) != limit:
+            raise ValueError(f"Row {row_index} has fewer than {limit} text tokens")
         if not tokens or (args.length_mode == "fixed" and len(tokens) < needed):
             continue
         if len(tokens) + len(bos) > min(
@@ -331,6 +344,7 @@ def main():
         "dataset_config": args.dataset_config,
         "split": args.split,
         "text_column": args.text_column,
+        "length_column": args.length_column,
         "rows_read": rows_read,
         "source_rows": source_rows,
         "excluded_rows": excluded_rows,
