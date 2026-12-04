@@ -233,6 +233,8 @@ def main():
         type=int,
         help="Exclude larger prompts without shortening eligible records",
     )
+    parser.add_argument("--min-prompt-tokens", type=int, default=1,
+                        help="Exclude prompts shorter than this token count")
     parser.add_argument("--spsrpt-profile", type=Path)
     parser.add_argument("--roofline-samples", type=Path)
     parser.add_argument("--spsrpt-quantum", type=float, default=0.2)
@@ -353,6 +355,8 @@ def main():
         args.eligible_max_tokens = (
             65536 if args.suite == "pilot" else args.max_prompt_tokens
         )
+    if args.min_prompt_tokens > min(args.max_prompt_tokens, args.eligible_max_tokens):
+        parser.error("min-prompt-tokens exceeds the eligible token limit")
     if not math.isfinite(args.spsrpt_quantum) or args.spsrpt_quantum <= 0:
         parser.error("spsrpt-quantum must be finite and positive")
     for name in (
@@ -360,6 +364,7 @@ def main():
         "target_total_tokens",
         "max_prompt_tokens",
         "eligible_max_tokens",
+        "min_prompt_tokens",
         "max_source_rows",
         "short_threshold",
         "repeats",
@@ -399,7 +404,7 @@ def main():
         ).strip(),
         scheduler_mapping=SCHEDULERS,
         short_definition="input_tokens <= short_threshold",
-        selection="Source-order prefix, truncate at max_prompt_tokens, exclude above eligible_max_tokens, stop at count or token target",
+        selection="Source-order prefix, truncate at max_prompt_tokens, exclude below min_prompt_tokens or above eligible_max_tokens, stop at count or token target",
         python=sys.executable,
     )
     save_json(output / "configuration.json", configuration)
@@ -466,6 +471,8 @@ def main():
                       ["--target-total-tokens", args.target_total_tokens]),
                     *([] if args.max_source_rows == "all" else
                       ["--max-source-rows", args.max_source_rows]),
+                    "--min-prompt-tokens",
+                    args.min_prompt_tokens,
                     "--max-prompt-tokens",
                     min(args.max_prompt_tokens, args.eligible_max_tokens),
                     "--offered-load",
