@@ -162,6 +162,8 @@ def main():
         "this length, and a record whose text is shorter is an error",
     )
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--min-prompt-tokens", type=int, default=1,
+                        help="Exclude prompts shorter than this token count")
     parser.add_argument(
         "--max-prompt-tokens",
         type=int,
@@ -179,6 +181,8 @@ def main():
     )
     parser.add_argument("--output-dir", required=True)
     args = parser.parse_args()
+    if args.min_prompt_tokens <= 0:
+        parser.error("min-prompt-tokens must be positive")
     if args.truncate_tokens is not None and args.truncate_tokens <= 0:
         parser.error("truncate-tokens must be positive")
     if (args.truncate_tokens is not None or args.prompt_format != "text") and (
@@ -355,6 +359,12 @@ def main():
         original_tokens = len(prompt)
         if args.truncate_tokens is not None:
             prompt = prompt[: args.truncate_tokens]
+        if len(prompt) < args.min_prompt_tokens:
+            excluded_rows.append({
+                "row_index": row_index, "input_tokens": len(prompt),
+                "reason": "below_min_prompt_tokens",
+            })
+            continue
         if len(prompt) > min(
 >>>>>>> 01e5a44762f77e51be2fc6c96d40afee0e9b3ff4
             config.max_position_embeddings,
@@ -447,6 +457,7 @@ def main():
         "rows_read": rows_read,
         "target_total_tokens": args.target_total_tokens,
         "max_source_rows": args.max_source_rows,
+        "min_prompt_tokens": args.min_prompt_tokens,
         "total_input_tokens": total_tokens,
         "selection": "Source-order prefix of eligible records",
         "prompt_format": args.prompt_format,
