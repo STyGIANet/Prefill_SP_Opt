@@ -322,19 +322,6 @@ def main():
             raise TypeError("The dataset text column must contain strings")
         if not text.strip():
             continue
-<<<<<<< HEAD
-        limit = needed
-        if args.length_column is not None:
-            limit = int(row[args.length_column]) - len(bos)
-            if needed is not None:
-                limit = min(limit, needed)
-        tokens = encode_record(tokenizer, text, limit)
-        if args.length_column is not None and len(tokens) != limit:
-            raise ValueError(f"Row {row_index} has fewer than {limit} text tokens")
-        if not tokens or (args.length_mode == "fixed" and len(tokens) < needed):
-            continue
-        if len(tokens) + len(bos) > min(
-=======
         if args.prompt_format == "longbench-v2":
             # Render first: chat-template tokenization may return a BatchEncoding
             # whose slicing exposes backend Encoding objects instead of token IDs.
@@ -346,7 +333,14 @@ def main():
             # The rendered template already includes BOS and role delimiters.
             prompt = encode_record(tokenizer, rendered, limit=None)
         else:
-            tokens = encode_record(tokenizer, text, needed)
+            limit = needed
+            if args.length_column is not None:
+                limit = int(row[args.length_column]) - len(bos)
+                if needed is not None:
+                    limit = min(limit, needed)
+            tokens = encode_record(tokenizer, text, limit)
+            if args.length_column is not None and len(tokens) != limit:
+                raise ValueError(f"Row {row_index} has fewer than {limit} text tokens")
             if not tokens or (args.length_mode == "fixed" and len(tokens) < needed):
                 continue
             prompt = bos + tokens
@@ -366,7 +360,6 @@ def main():
             })
             continue
         if len(prompt) > min(
->>>>>>> 01e5a44762f77e51be2fc6c96d40afee0e9b3ff4
             config.max_position_embeddings,
             args.max_prompt_tokens or config.max_position_embeddings,
         ):

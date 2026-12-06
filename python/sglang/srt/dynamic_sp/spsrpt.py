@@ -195,6 +195,16 @@ class SPSRPTScheduler:
         self._allocator = RemainingTimeAllocator()
         self._candidate_cache = {}
         self._last_state_key = None
+        # Largest chunk that one GPU finishes within the quantum from an empty
+        # cache. A waiting prompt no longer than this completes in a single SP1
+        # step, so more GPUs cannot shorten it by a whole step: such prompts
+        # skip the multi-GPU placement search in next_plan.
+        self.single_gpu_placements = [r for r in self.placements if len(r) == 1]
+        self.single_gpu_chunk_limit = self.chunk_tokens(
+            self.models[1], 0, self.quantum_seconds,
+            min(self.max_profiled_chunk[1],
+                max(1, config.max_batch_tokens // config.world_size)))
+        self.single_gpu_shortcuts = 0
 
     @classmethod
     def from_file(cls, config, path, quantum_seconds=0.2, **kwargs):
@@ -370,13 +380,13 @@ class SPSRPTScheduler:
             self.prediction_max_relative_change, relative_change)
         return seconds + previous
 
-    def _candidates(self, request):
+    def _candidates(self, request, single_gpu=False):
         """Cache per-prompt predictions independently of other requests' progress."""
         rid = request.prompt.request_id
         length = len(request.prompt.token_ids)
         history = (request.reserved_end if request.in_flight
                    and request.reserved_end is not None else request.end)
-        key = (length, history, tuple(request.ranks))
+        key = (length, history, tuple(request.ranks), single_gpu)
         cached = self._candidate_cache.get(rid)
         if cached is not None and cached[0] == key:
             return cached[1]
@@ -386,7 +396,7 @@ class SPSRPTScheduler:
         old_counts = {r: len(local_positions(length, request.ranks, r))
                       for r in request.ranks}
         predictions = []
-        for ranks in self.placements:
+        for ranks in (self.single_gpu_placements if single_gpu else self.placements):
             if self.config.max_batch_tokens * len(ranks) // self.config.world_size < 1:
                 continue
             migration = self.migration_seconds(history, request.ranks, ranks)
@@ -467,7 +477,12 @@ class SPSRPTScheduler:
             # its highest index can participate in an optimal allocation.
             best = {}
             if request.ranks or slots:
-                for prediction in self._candidates(request):
+                # A waiting prompt that fits in one efficient SP1 chunk only
+                # needs the single-GPU placements.
+                single_gpu = (not request.ranks and len(request.prompt.token_ids)
+                              <= self.single_gpu_chunk_limit)
+                self.single_gpu_shortcuts += single_gpu
+                for prediction in self._candidates(request, single_gpu):
                     if any(kv[r] + delta > self.config.max_local_tokens
                            for r, delta in prediction["capacity_delta"]):
                         continue
@@ -547,6 +562,8 @@ class SPSRPTScheduler:
             "prediction_budget_hits": self.prediction_budget_hits,
             "prediction_max_unconverged_relative_change": self.prediction_max_relative_change,
             "placement": "all subsets; old and new owners locked during migration",
+            "single_gpu_chunk_limit": self.single_gpu_chunk_limit,
+            "single_gpu_shortcut_evaluations": self.single_gpu_shortcuts,
             "migration_seconds_per_token": self.migration_seconds_per_token,
             "migration_startup_seconds": self.migration_startup_seconds,
             "decision_seconds": self.decision_seconds,

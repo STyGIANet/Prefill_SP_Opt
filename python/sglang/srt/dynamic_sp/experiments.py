@@ -26,6 +26,31 @@ DATASETS["longbench"] = (
     "train",
     "longbench-v2",
 )
+DATASETS["chutes"] = (
+    str(Path.home() / "data/datasets/chutes_deepseek_r1.jsonl"),
+    "default",
+    "text",
+    "all",
+    "text",
+)
+# Same source as longbench, cut to the first 70 records (~13.8M tokens instead of 503 / 96M);
+# about 1.5 h for tetris+spsrpt at the measured 4.6k / 11.5k tok/s.
+DATASETS["longbench_short"] = DATASETS["longbench"]
+DATASET_OPTIONS = {
+    "chutes": ["--length-column", "input_tokens",
+               "--arrival-pattern", "trace", "--timestamp-column", "started_at"],
+    # Appended after the shared --num-prompts, so this value wins.
+    "longbench_short": ["--num-prompts", "70"],
+    # A full test partition is ~100K short chats; lmsys (mean ~78 tokens) is sized
+    # to about the same arrival span as wildchat (~80 s at 25K tok/s).
+    "lmsys": ["--num-prompts", "25000"],
+    "wildchat": ["--num-prompts", "10000"],
+}
+# Local chat dumps: first user turn of the test partition (every tenth row).
+for _name, _file in (("lmsys", "lmsys_chat_1m.jsonl"), ("wildchat", "wildchat_1m.jsonl")):
+    DATASETS[_name] = (
+        str(Path.home() / "data/datasets" / _file), "default", "conversations", "test", "text"
+    )
 
 ROOT = Path(__file__).resolve().parents[4]
 WORK = ROOT / "python/sglang/srt/dynamic_sp/work"
@@ -279,7 +304,19 @@ def main():
         "--reuse-tetris-from", type=Path,
         help="Copy Tetris results, workloads, and frozen profiles from a prior experiment; rerun SPSRPT",
     )
+    parser.add_argument(
+        "--resume", type=Path,
+        help="Continue an interrupted experiment directory: keep trials with results.json, rerun the rest",
+    )
     preliminary, _ = parser.parse_known_args()
+    if preliminary.resume:
+        saved = json.loads((preliminary.resume / "configuration.json").read_text())
+        parser.set_defaults(**{
+            action.dest: Path(saved[action.dest]) if action.type is Path and saved[action.dest]
+            else saved[action.dest]
+            for action in parser._actions
+            if action.dest in saved and action.dest not in ("resume", "output_dir")
+        }, output_dir=preliminary.resume)
     reused_configuration = None
     if preliminary.reuse_tetris_from:
         source = preliminary.reuse_tetris_from.resolve()
@@ -345,6 +382,11 @@ def main():
                 if (matches[0]["workload_sha256"] != manifest["workload_sha256"]
                         or matches[0]["profile_sha256"] != digest(args.tetris_profile)):
                     parser.error(f"Saved Tetris workload/profile mismatch: {result}")
+    if args.resume:
+        args.resume = args.resume.resolve()
+        if args.reuse_tetris_from:
+            reused_configuration = json.loads(
+                (Path(args.reuse_tetris_from) / "configuration.json").read_text())
     if args.num_prompts is None:
         args.num_prompts = 24 if args.suite == "pilot" else "all"
     if args.target_total_tokens is None:
@@ -393,7 +435,7 @@ def main():
     output = (
         args.output_dir or WORK / datetime.now().strftime("experiments-%Y%m%d-%H%M%S")
     ).resolve()
-    output.mkdir(parents=True, exist_ok=False)
+    output.mkdir(parents=True, exist_ok=bool(args.resume))
     configuration = {
         key: str(value) if isinstance(value, Path) else value
         for key, value in vars(args).items()
@@ -407,7 +449,9 @@ def main():
         selection="Source-order prefix, truncate at max_prompt_tokens, exclude below min_prompt_tokens or above eligible_max_tokens, stop at count or token target",
         python=sys.executable,
     )
-    save_json(output / "configuration.json", configuration)
+    # Resuming keeps the original configuration; each resume is logged beside it.
+    save_json(output / (f"resume-{datetime.now():%Y%m%d-%H%M%S}.json" if args.resume
+                        else "configuration.json"), configuration)
     module = [sys.executable, "-m"]
     launcher = [
         "bash",
@@ -440,7 +484,9 @@ def main():
     for name in args.datasets:
         dataset, config, column, default_split, prompt_format = DATASETS[name]
         directory = output / "workloads" / name
-        if args.reuse_tetris_from:
+        if args.resume and (directory / "manifest.json").is_file():
+            print(f"[experiments] Resume: reusing workload {directory}", flush=True)
+        elif args.reuse_tetris_from:
             shutil.copytree(args.reuse_tetris_from / "workloads" / name, directory)
         else:
             run(
@@ -483,6 +529,7 @@ def main():
                     args.chunk_tokens,
                     "--output-dir",
                     directory,
+                    *DATASET_OPTIONS.get(name, []),
                 ],
                 output / "preparation" / f"{name}.log",
             )
@@ -533,7 +580,9 @@ def main():
             raise ValueError("spsrpt requires ring attention with targeted transport")
         frozen = output / "profiles" / "spsrpt.json"
         frozen.parent.mkdir(exist_ok=True)
-        if args.spsrpt_profile:
+        if args.resume and frozen.is_file():
+            print(f"[experiments] Resume: reusing frozen profile {frozen}", flush=True)
+        elif args.spsrpt_profile:
             shutil.copyfile(args.spsrpt_profile, frozen)
         else:
             from .roofline_profile import prepare_profile
@@ -549,7 +598,9 @@ def main():
         frozen = output / "profiles" / f"{algorithm}.json"
         frozen.parent.mkdir(exist_ok=True)
         supplied = getattr(args, f"{algorithm}_profile")
-        if supplied:
+        if args.resume and frozen.is_file():
+            print(f"[experiments] Resume: reusing frozen profile {frozen}", flush=True)
+        elif supplied:
             shutil.copyfile(supplied, frozen)
         else:
             found = False
@@ -750,7 +801,9 @@ def main():
                             raise ValueError(
                                 "Frozen profile changed during experiments"
                             )
-                    if label == "tetris" and args.reuse_tetris_from:
+                    if args.resume and (trial / "results.json").is_file():
+                        print(f"[experiments] Resume: keeping finished trial {trial}", flush=True)
+                    elif label == "tetris" and args.reuse_tetris_from:
                         source_trial = args.reuse_tetris_from / "runs" / name / directory.name / f"{label}-{repeat + 1}"
                         trial.mkdir(parents=True, exist_ok=False)
                         shutil.copyfile(source_trial / "results.json", trial / "results.json")
@@ -763,6 +816,12 @@ def main():
                         })
                         print(f"[experiments] Reusing Tetris: {source_trial}", flush=True)
                     else:
+                        if args.resume and trial.exists():
+                            # The launcher requires a fresh output directory.
+                            stale = trial.with_name(
+                                f"{trial.name}.interrupted-{datetime.now():%Y%m%d-%H%M%S}")
+                            trial.rename(stale)
+                            print(f"[experiments] Resume: moved unfinished trial to {stale}", flush=True)
                         run(command, trial.parent / f"{label}-{repeat + 1}.log")
                     result = json.loads((trial / "results.json").read_text())
                     if "request_timings" not in result:
@@ -833,7 +892,7 @@ def main():
                     row["status"] = "ok"
                     print(
                         f"[experiments] {name} {label} load={load:g} tokens/sec={row['throughput_tokens_per_second']:.1f} "
-                        f"TTFT p50={row['ttft_p50_seconds']:.3f}s p95={row['ttft_p95_seconds']:.3f}s",
+                        f"TTFT p50={row['ttft_p50_seconds']:.3f}s p95={row['ttft_p95_seconds']:.3f}s, {datetime.now()}",
                         flush=True,
                     )
                     for group in ("short", "long"):

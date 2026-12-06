@@ -416,7 +416,7 @@ def _run_phase(args, model, scheduler, arrivals, plans, executor, *, warmup=Fals
                     f"[dynamic-sp] progress {bar(len(timings) / max(1, total_prompts))} "
                     f"prompts={len(timings)}/{total_prompts} elapsed={elapsed:.1f}s "
                     f"queued={len(active) - running} running={running} busy_gpus={len(executor.busy)} "
-                    f"prefill_tokens={processed_tokens}",
+                    f"prefill_tokens={processed_tokens} time={time.strftime('%Y-%m-%d %H:%M:%S')}",
                     flush=True,
                 )
                 print(

@@ -71,7 +71,7 @@ async def benchmark(
             f"[dynamic-sp] progress {bar(len(completed) / len(requests))} baseline={baseline} "
             f"prompts={len(completed)}/{len(requests)} elapsed={elapsed:.1f}s "
             f"outstanding={submitted - len(completed)} not_arrived={len(requests) - submitted} "
-            f"completed_input_tokens={completed_tokens}",
+            f"completed_input_tokens={completed_tokens} time={time.strftime('%Y-%m-%d %H:%M:%S')}",
             flush=True,
         )
         print(
